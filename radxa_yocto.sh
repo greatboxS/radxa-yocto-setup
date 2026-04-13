@@ -2,61 +2,37 @@
 #
 # Radxa ROCK 5C Yocto setup helper
 #
-# Default target:
-#   - Board: Radxa ROCK 5C
-#   - SoC:   Rockchip RK3588S
-#   - Yocto: Scarthgap (Yocto Project 5.0 LTS)
+# The script reads repository-local defaults from:
+#   .radxa_yocto.config
 #
-# Rationale for defaults:
-#   - The Yocto Project lists Scarthgap (5.0) as the current supported LTS.
-#   - Radxa's ROCK 5C Yocto build documentation uses the vendor manifest on
-#     the "scarthgap" branch and the machine config
-#     "rockchip-rk3588s-rock-5c.conf".
-#
-# Sources verified on 2026-04-12:
-#   - https://docs.yoctoproject.org/4.0.27/ref-manual/release-process.html
-#   - https://docs.radxa.com/en/rock5/rock5c/other-os/yocto/build-system
+# Qt 6 support is opt-in:
+#   - set QT6_MODULES="qtbase qtdeclarative ..."
+#   - leave QT6_MODULES empty to keep meta-qt6 disabled
 
 set -Eeuo pipefail
+IFS=$'\n\t'
 
 SCRIPT_NAME="$(basename "$0")"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_FILE="${SCRIPT_DIR}/.radxa_yocto.config"
 
-# -----------------------------------------------------------------------------
-# Configurable defaults
-# -----------------------------------------------------------------------------
-DEFAULT_YOCTO_BRANCH="scarthgap"
-DEFAULT_MANIFEST_URL="https://github.com/radxa/yocto-manifests.git"
-DEFAULT_MANIFEST_NAME="default.xml"
-DEFAULT_WORKDIR="${PWD}/yocto-rockchip-sdk"
-DEFAULT_BUILD_DIR="build"
-DEFAULT_MACHINE_CONF="rockchip-rk3588s-rock-5c.conf"
-DEFAULT_IMAGE_TARGET="core-image-minimal"
-DEFAULT_SYNC_JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)"
-DEFAULT_BITBAKE_THREADS=""
-DEFAULT_PARALLEL_MAKE_JOBS=""
-DEFAULT_AUTO_INSTALL_DEPS="1"
-DEFAULT_DEPENDENCIES_STATUS="unknown"
-DEFAULT_DEPENDENCIES_LAST_CHECK=""
-DEFAULT_DEPENDENCIES_MISSING=""
-DEFAULT_REPO_TOOL_STATUS="unknown"
+readonly QT6_BBLAYERS_BEGIN="# RADXA_YOCTO_QT6_BEGIN"
+readonly QT6_BBLAYERS_END="# RADXA_YOCTO_QT6_END"
+readonly LOCAL_CONF_BEGIN="# RADXA_YOCTO_LOCAL_CONF_BEGIN"
+readonly LOCAL_CONF_END="# RADXA_YOCTO_LOCAL_CONF_END"
 
-YOCTO_BRANCH="${YOCTO_BRANCH:-$DEFAULT_YOCTO_BRANCH}"
-MANIFEST_URL="${MANIFEST_URL:-$DEFAULT_MANIFEST_URL}"
-MANIFEST_NAME="${MANIFEST_NAME:-$DEFAULT_MANIFEST_NAME}"
-WORKDIR="${WORKDIR:-$DEFAULT_WORKDIR}"
-BUILD_DIR="${BUILD_DIR:-$DEFAULT_BUILD_DIR}"
-MACHINE_CONF="${MACHINE_CONF:-$DEFAULT_MACHINE_CONF}"
-IMAGE_TARGET="${IMAGE_TARGET:-$DEFAULT_IMAGE_TARGET}"
-SYNC_JOBS="${SYNC_JOBS:-$DEFAULT_SYNC_JOBS}"
-BITBAKE_THREADS="${BITBAKE_THREADS:-$DEFAULT_BITBAKE_THREADS}"
-PARALLEL_MAKE_JOBS="${PARALLEL_MAKE_JOBS:-$DEFAULT_PARALLEL_MAKE_JOBS}"
-AUTO_INSTALL_DEPS="${AUTO_INSTALL_DEPS:-$DEFAULT_AUTO_INSTALL_DEPS}"
-DEPENDENCIES_STATUS="${DEPENDENCIES_STATUS:-$DEFAULT_DEPENDENCIES_STATUS}"
-DEPENDENCIES_LAST_CHECK="${DEPENDENCIES_LAST_CHECK:-$DEFAULT_DEPENDENCIES_LAST_CHECK}"
-DEPENDENCIES_MISSING="${DEPENDENCIES_MISSING:-$DEFAULT_DEPENDENCIES_MISSING}"
-REPO_TOOL_STATUS="${REPO_TOOL_STATUS:-$DEFAULT_REPO_TOOL_STATUS}"
+YOCTO_BRANCH="scarthgap"
+MANIFEST_URL="https://github.com/radxa/yocto-manifests.git"
+MANIFEST_NAME="default.xml"
+WORKDIR="${SCRIPT_DIR}/yocto-rockchip-sdk"
+BUILD_DIR="build"
+MACHINE_CONF="rockchip-rk3588s-rock-5c.conf"
+IMAGE_TARGET="core-image-minimal"
+SYNC_JOBS="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 8)"
+BITBAKE_THREADS=""
+PARALLEL_MAKE_JOBS=""
+QT6_MODULES=""
+AUTO_INSTALL_DEPS="1"
 
 INSTALL_DEPS=0
 SYNC_ONLY=0
@@ -69,9 +45,9 @@ SKIP_DEPS_INSTALL=0
 
 APT_PACKAGES=(
   build-essential
-  curl
   chrpath
   cpio
+  curl
   debianutils
   diffstat
   file
@@ -98,10 +74,10 @@ APT_PACKAGES=(
 
 usage() {
   cat <<EOF
-Usage: $SCRIPT_NAME [options]
+Usage: ${SCRIPT_NAME} [options]
 
-Setup a Radxa ROCK 5C Yocto workspace using the Radxa vendor manifest.
-The script reads repo-local defaults from:
+Setup a Radxa ROCK 5C Yocto workspace using the Radxa manifest.
+Repository defaults are loaded from:
   ${CONFIG_FILE}
 
 Options:
@@ -109,34 +85,38 @@ Options:
                            Default: ${YOCTO_BRANCH}
   --manifest-url <url>     Manifest repository URL.
                            Default: ${MANIFEST_URL}
-  --manifest-name <file>   Manifest file name passed to "repo init -m".
+  --manifest-name <file>   Manifest file passed to "repo init -m".
                            Default: ${MANIFEST_NAME}
   --workdir <path>         Workspace directory.
                            Default: ${WORKDIR}
   --build-dir <name>       Build directory inside the workspace.
                            Default: ${BUILD_DIR}
-  --machine-conf <file>    Machine config to link as build/conf/local.conf.
+  --machine-conf <file>    Machine config linked as build/conf/local.conf.
                            Default: ${MACHINE_CONF}
   --image <target>         BitBake image target.
                            Default: ${IMAGE_TARGET}
   --sync-jobs <n>          Parallel jobs for "repo sync".
                            Default: ${SYNC_JOBS}
-  --bb-threads <n>         Append BB_NUMBER_THREADS to local.conf.
-  --make-jobs <n>          Append PARALLEL_MAKE = "-j <n>" to local.conf.
+  --bb-threads <n>         Set BB_NUMBER_THREADS in the managed local.conf block.
+  --make-jobs <n>          Set PARALLEL_MAKE = "-j <n>" in the managed block.
+  --qt6-modules <list>     Enable meta-qt6 and append Qt modules to IMAGE_INSTALL.
+                           Example: --qt6-modules "qtbase qtdeclarative qtmultimedia"
+  --no-qt6                 Disable meta-qt6 integration and remove managed Qt lines.
   --install-deps           Force dependency checking and installation.
   --skip-deps-install      Check dependencies but do not install missing ones.
   --build                  Run bitbake for the selected image after setup.
   --build-only             Skip repo init/sync and run bitbake in the existing workspace.
-  --skip-sync              Skip "repo sync" after initialization.
+  --skip-sync              Skip "repo sync" after repo init.
   --sync-only              Only perform repo synchronization.
-  --link-conf-only         Only relink build/conf/local.conf.
-  --force-reinit           Remove existing .repo/manifests before repo init.
+  --link-conf-only         Only relink local.conf and refresh managed config blocks.
+  --force-reinit           Remove repo manifest state before repo init.
   -h, --help               Show this help text.
 
-Environment overrides:
-  YOCTO_BRANCH MANIFEST_URL MANIFEST_NAME WORKDIR BUILD_DIR MACHINE_CONF
-  IMAGE_TARGET SYNC_JOBS BITBAKE_THREADS PARALLEL_MAKE_JOBS
-  AUTO_INSTALL_DEPS
+
+Qt behavior:
+  - If QT6_MODULES is empty, meta-qt6 is not enabled.
+  - If QT6_MODULES is set and MANIFEST_NAME is still "${MANIFEST_NAME}"
+  - You can configure QT6_MODULES in ${CONFIG_FILE} or by CLI.
 
 Examples:
   $SCRIPT_NAME
@@ -167,97 +147,108 @@ on_error() {
 
 trap 'on_error "${LINENO}"' ERR
 
+require_command() {
+  command -v "$1" >/dev/null 2>&1 || die "Missing required command: $1"
+}
+
+require_value() {
+  local option="$1"
+  local value="${2-}"
+  [[ -n "${value}" ]] || die "Option ${option} requires a value."
+}
+
+normalize_word_list() {
+  local input="${1-}"
+  local -a items=()
+  local normalized=""
+
+  local IFS=' '
+  read -r -a items <<<"${input}"
+
+  if ((${#items[@]} > 0)); then
+    normalized="${items[*]}"
+  fi
+
+  printf '%s\n' "${normalized}"
+}
+
+assert_positive_integer() {
+  local name="$1"
+  local value="$2"
+
+  [[ "${value}" =~ ^[1-9][0-9]*$ ]] || die "${name} must be a positive integer."
+}
+
 load_shared_config() {
   if [[ -f "${CONFIG_FILE}" ]]; then
     # shellcheck disable=SC1090
     . "${CONFIG_FILE}"
   fi
 
-  YOCTO_BRANCH="${YOCTO_BRANCH:-$DEFAULT_YOCTO_BRANCH}"
-  MANIFEST_URL="${MANIFEST_URL:-$DEFAULT_MANIFEST_URL}"
-  MANIFEST_NAME="${MANIFEST_NAME:-$DEFAULT_MANIFEST_NAME}"
-  WORKDIR="${WORKDIR:-$DEFAULT_WORKDIR}"
-  BUILD_DIR="${BUILD_DIR:-$DEFAULT_BUILD_DIR}"
-  MACHINE_CONF="${MACHINE_CONF:-$DEFAULT_MACHINE_CONF}"
-  IMAGE_TARGET="${IMAGE_TARGET:-$DEFAULT_IMAGE_TARGET}"
-  SYNC_JOBS="${SYNC_JOBS:-$DEFAULT_SYNC_JOBS}"
-  BITBAKE_THREADS="${BITBAKE_THREADS:-$DEFAULT_BITBAKE_THREADS}"
-  PARALLEL_MAKE_JOBS="${PARALLEL_MAKE_JOBS:-$DEFAULT_PARALLEL_MAKE_JOBS}"
-  AUTO_INSTALL_DEPS="${AUTO_INSTALL_DEPS:-$DEFAULT_AUTO_INSTALL_DEPS}"
-  DEPENDENCIES_STATUS="${DEPENDENCIES_STATUS:-$DEFAULT_DEPENDENCIES_STATUS}"
-  DEPENDENCIES_LAST_CHECK="${DEPENDENCIES_LAST_CHECK:-$DEFAULT_DEPENDENCIES_LAST_CHECK}"
-  DEPENDENCIES_MISSING="${DEPENDENCIES_MISSING:-$DEFAULT_DEPENDENCIES_MISSING}"
-  REPO_TOOL_STATUS="${REPO_TOOL_STATUS:-$DEFAULT_REPO_TOOL_STATUS}"
-}
-
-write_shared_config() {
-  cat > "${CONFIG_FILE}" <<EOF
-# Radxa Yocto shared configuration
-# Generated by ${SCRIPT_NAME} on $(date '+%Y-%m-%d %H:%M:%S %z')
-#
-# This file is sourced by ${SCRIPT_NAME}. Adjust values here to share the
-# active repo setup with other users of this repository.
-
-YOCTO_BRANCH="${YOCTO_BRANCH}"
-MANIFEST_URL="${MANIFEST_URL}"
-MANIFEST_NAME="${MANIFEST_NAME}"
-WORKDIR="${WORKDIR}"
-BUILD_DIR="${BUILD_DIR}"
-MACHINE_CONF="${MACHINE_CONF}"
-IMAGE_TARGET="${IMAGE_TARGET}"
-SYNC_JOBS="${SYNC_JOBS}"
-BITBAKE_THREADS="${BITBAKE_THREADS}"
-PARALLEL_MAKE_JOBS="${PARALLEL_MAKE_JOBS}"
-AUTO_INSTALL_DEPS="${AUTO_INSTALL_DEPS}"
-DEPENDENCIES_STATUS="${DEPENDENCIES_STATUS}"
-DEPENDENCIES_LAST_CHECK="${DEPENDENCIES_LAST_CHECK}"
-DEPENDENCIES_MISSING="${DEPENDENCIES_MISSING}"
-REPO_TOOL_STATUS="${REPO_TOOL_STATUS}"
-EOF
+  QT6_MODULES="$(normalize_word_list "${QT6_MODULES}")"
 }
 
 parse_args() {
   while (($#)); do
     case "$1" in
       --branch)
+        require_value "$1" "${2-}"
         YOCTO_BRANCH="$2"
         shift 2
         ;;
       --manifest-url)
+        require_value "$1" "${2-}"
         MANIFEST_URL="$2"
         shift 2
         ;;
       --manifest-name)
+        require_value "$1" "${2-}"
         MANIFEST_NAME="$2"
         shift 2
         ;;
       --workdir)
+        require_value "$1" "${2-}"
         WORKDIR="$2"
         shift 2
         ;;
       --build-dir)
+        require_value "$1" "${2-}"
         BUILD_DIR="$2"
         shift 2
         ;;
       --machine-conf)
+        require_value "$1" "${2-}"
         MACHINE_CONF="$2"
         shift 2
         ;;
       --image)
+        require_value "$1" "${2-}"
         IMAGE_TARGET="$2"
         shift 2
         ;;
       --sync-jobs)
+        require_value "$1" "${2-}"
         SYNC_JOBS="$2"
         shift 2
         ;;
       --bb-threads)
+        require_value "$1" "${2-}"
         BITBAKE_THREADS="$2"
         shift 2
         ;;
       --make-jobs)
+        require_value "$1" "${2-}"
         PARALLEL_MAKE_JOBS="$2"
         shift 2
+        ;;
+      --qt6-modules)
+        require_value "$1" "${2-}"
+        QT6_MODULES="$(normalize_word_list "$2")"
+        shift 2
+        ;;
+      --no-qt6)
+        QT6_MODULES=""
+        shift
         ;;
       --install-deps)
         INSTALL_DEPS=1
@@ -314,8 +305,16 @@ validate_requested_modes() {
   fi
 }
 
-require_command() {
-  command -v "$1" >/dev/null 2>&1 || die "Missing required command: $1"
+validate_settings() {
+  assert_positive_integer "SYNC_JOBS" "${SYNC_JOBS}"
+
+  if [[ -n "${BITBAKE_THREADS}" ]]; then
+    assert_positive_integer "BITBAKE_THREADS" "${BITBAKE_THREADS}"
+  fi
+
+  if [[ -n "${PARALLEL_MAKE_JOBS}" ]]; then
+    assert_positive_integer "PARALLEL_MAKE_JOBS" "${PARALLEL_MAKE_JOBS}"
+  fi
 }
 
 assert_debian_family() {
@@ -340,15 +339,8 @@ install_dependencies() {
 
   warn "Initial apt install failed. Attempting to repair broken package state..."
   sudo apt-get install -f -y
-
-  log "Retrying Yocto host dependency installation..."
   sudo apt-get install -y "$@" || die \
-    "apt could not resolve package dependencies automatically. Try running 'sudo apt update && sudo apt upgrade' and then rerun ${SCRIPT_NAME}."
-}
-
-join_by_comma() {
-  local IFS=','
-  printf '%s' "$*"
+    "apt could not resolve package dependencies automatically. Try running 'sudo apt update && sudo apt upgrade' and rerun ${SCRIPT_NAME}."
 }
 
 check_and_install_dependencies() {
@@ -364,32 +356,22 @@ check_and_install_dependencies() {
     fi
   done
 
-  DEPENDENCIES_LAST_CHECK="$(date '+%Y-%m-%d %H:%M:%S %z')"
-
   if ((${#missing_packages[@]} == 0)); then
-    DEPENDENCIES_STATUS="ready"
-    DEPENDENCIES_MISSING=""
     log "All required Yocto host packages are already installed."
     return
   fi
 
-  DEPENDENCIES_MISSING="$(join_by_comma "${missing_packages[@]}")"
+  warn "Missing required packages: ${missing_packages[*]}"
 
   if [[ ${SKIP_DEPS_INSTALL} -eq 1 ]] || [[ "${AUTO_INSTALL_DEPS}" != "1" && ${INSTALL_DEPS} -eq 0 ]]; then
-    DEPENDENCIES_STATUS="missing"
-    warn "Missing required packages: ${DEPENDENCIES_MISSING}"
-    return
+    die "Required host packages are missing. Re-run without --skip-deps-install or set AUTO_INSTALL_DEPS=\"1\"."
   fi
 
-  log "Installing missing Yocto host packages: ${DEPENDENCIES_MISSING}"
   install_dependencies "${missing_packages[@]}"
-  DEPENDENCIES_STATUS="ready"
-  DEPENDENCIES_MISSING=""
 }
 
 install_repo_if_missing() {
   if command -v repo >/dev/null 2>&1; then
-    REPO_TOOL_STATUS="ready"
     return
   fi
 
@@ -408,18 +390,20 @@ install_repo_if_missing() {
     *":${repo_bin_dir}:"*) ;;
     *)
       warn "repo was installed to ${repo_bin_dir}, which is not in PATH."
-      warn "Add this to your shell profile if needed:"
-      warn "  export PATH=\"${repo_bin_dir}:\$PATH\""
+      warn "Temporarily adding ${repo_bin_dir} to PATH for this run."
       export PATH="${repo_bin_dir}:${PATH}"
       ;;
   esac
-
-  REPO_TOOL_STATUS="installed-local"
 }
 
 prepare_workspace() {
   mkdir -p "${WORKDIR}"
   cd "${WORKDIR}"
+}
+
+resolve_manifest_name() {
+  local effective_manifest_name="${MANIFEST_NAME}"
+  printf '%s\n' "${effective_manifest_name}"
 }
 
 resolve_oe_init_script() {
@@ -437,18 +421,15 @@ resolve_oe_init_script() {
 }
 
 repo_init_workspace() {
-  if [[ -d .repo ]] && [[ ${FORCE_REINIT} -eq 0 ]]; then
-    log "Existing repo workspace detected in ${WORKDIR}; skipping repo init."
-    return
-  fi
+  local effective_manifest_name="$1"
 
   if [[ ${FORCE_REINIT} -eq 1 ]]; then
     log "Forcing repo re-initialization in ${WORKDIR}..."
     rm -rf .repo/manifests .repo/manifests.git
   fi
 
-  log "Initializing repo workspace..."
-  repo init -u "${MANIFEST_URL}" -b "${YOCTO_BRANCH}" -m "${MANIFEST_NAME}"
+  log "Initializing repo workspace with manifest ${effective_manifest_name}..."
+  repo init -u "${MANIFEST_URL}" -b "${YOCTO_BRANCH}" -m "${effective_manifest_name}"
 }
 
 repo_sync_workspace() {
@@ -485,35 +466,114 @@ link_machine_conf() {
   local target_conf="${conf_dir}/${MACHINE_CONF}"
   local local_conf="${conf_dir}/local.conf"
 
-  if [[ ! -e "${target_conf}" ]]; then
-    die "Machine config not found: ${target_conf}"
-  fi
+  [[ -e "${target_conf}" ]] || die "Machine config not found: ${target_conf}"
 
   log "Linking ${MACHINE_CONF} to ${local_conf}..."
   ln -sfn "${MACHINE_CONF}" "${local_conf}"
 }
 
-append_parallelism_settings() {
-  local conf_dir="${WORKDIR}/${BUILD_DIR}/conf"
-  local local_conf="${conf_dir}/local.conf"
+replace_managed_block() {
+  local file_path="$1"
+  local begin_marker="$2"
+  local end_marker="$3"
+  local block_content="${4-}"
+  local tmp_file
+  local in_block=0
+  local replaced=0
 
-  [[ -L "${local_conf}" || -f "${local_conf}" ]] || return
+  [[ -f "${file_path}" ]] || die "Cannot update missing file: ${file_path}"
+
+  tmp_file="$(mktemp)"
+
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    if [[ ${in_block} -eq 0 && "${line}" == "${begin_marker}" ]]; then
+      if [[ -n "${block_content}" ]]; then
+        printf '%s\n' "${block_content}" >> "${tmp_file}"
+      fi
+      in_block=1
+      replaced=1
+      continue
+    fi
+
+    if [[ ${in_block} -eq 1 ]]; then
+      if [[ "${line}" == "${end_marker}" ]]; then
+        in_block=0
+      fi
+      continue
+    fi
+
+    printf '%s\n' "${line}" >> "${tmp_file}"
+  done < "${file_path}"
+
+  [[ ${in_block} -eq 0 ]] || die "Managed block in ${file_path} is missing ${end_marker}."
+
+  if [[ ${replaced} -eq 0 && -n "${block_content}" ]]; then
+    printf '\n%s\n' "${block_content}" >> "${tmp_file}"
+  fi
+
+  mv "${tmp_file}" "${file_path}"
+}
+
+configure_qt6_bblayers() {
+  local bblayers_conf="${WORKDIR}/${BUILD_DIR}/conf/bblayers.conf"
+  local block_content=""
+
+  [[ -f "${bblayers_conf}" ]] || die "Missing bblayers.conf: ${bblayers_conf}"
+
+  if [[ -n "${QT6_MODULES}" ]]; then
+    [[ -d "${WORKDIR}/meta-qt6" ]] || die \
+      "QT6_MODULES is set but ${WORKDIR}/meta-qt6 is missing. Use a manifest that includes meta-qt6"
+
+    block_content="${QT6_BBLAYERS_BEGIN}
+BBLAYERS += \"\${TOPDIR}/../meta-qt6\"
+${QT6_BBLAYERS_END}"
+    log "Enabling meta-qt6 in bblayers.conf..."
+  else
+    log "QT6_MODULES is empty; ensuring meta-qt6 is disabled in bblayers.conf."
+  fi
+
+  replace_managed_block "${bblayers_conf}" "${QT6_BBLAYERS_BEGIN}" "${QT6_BBLAYERS_END}" "${block_content}"
+}
+
+build_local_conf_block() {
+  local -a block_lines=("${LOCAL_CONF_BEGIN}")
 
   if [[ -n "${BITBAKE_THREADS}" ]]; then
-    if ! grep -Eq '^[[:space:]]*BB_NUMBER_THREADS[[:space:]]*=' "${local_conf}"; then
-      printf '\nBB_NUMBER_THREADS = "%s"\n' "${BITBAKE_THREADS}" >> "${local_conf}"
-    else
-      warn "BB_NUMBER_THREADS already exists in ${local_conf}; leaving it unchanged."
-    fi
+    block_lines+=("BB_NUMBER_THREADS = \"${BITBAKE_THREADS}\"")
   fi
 
   if [[ -n "${PARALLEL_MAKE_JOBS}" ]]; then
-    if ! grep -Eq '^[[:space:]]*PARALLEL_MAKE[[:space:]]*=' "${local_conf}"; then
-      printf 'PARALLEL_MAKE = "-j %s"\n' "${PARALLEL_MAKE_JOBS}" >> "${local_conf}"
-    else
-      warn "PARALLEL_MAKE already exists in ${local_conf}; leaving it unchanged."
-    fi
+    block_lines+=("PARALLEL_MAKE = \"-j ${PARALLEL_MAKE_JOBS}\"")
   fi
+  if [[ -n "${QT6_MODULES}" ]]; then
+    block_lines+=("QT_EDITION = \"opensource\"")
+    block_lines+=("QT_COMMERCIAL_MODULES = \"0\"")
+    block_lines+=("QT_COMMERCIAL_GIT_PROTOCOL = \"https\"")
+    block_lines+=("IMAGE_INSTALL:append = \" ${QT6_MODULES}\"")
+  fi
+
+  block_lines+=("${LOCAL_CONF_END}")
+  printf '%s\n' "${block_lines[@]}"
+}
+
+configure_local_conf() {
+  local local_conf="${WORKDIR}/${BUILD_DIR}/conf/local.conf"
+  local local_conf_target
+  local block_content
+
+  [[ -L "${local_conf}" || -f "${local_conf}" ]] || die "Missing local.conf: ${local_conf}"
+
+  local_conf_target="$(readlink -f "${local_conf}")"
+  [[ -n "${local_conf_target}" ]] || die "Cannot resolve local.conf target from ${local_conf}"
+
+  block_content="$(build_local_conf_block)"
+  replace_managed_block "${local_conf_target}" "${LOCAL_CONF_BEGIN}" "${LOCAL_CONF_END}" "${block_content}"
+}
+
+refresh_build_configuration() {
+  link_machine_conf
+  configure_qt6_bblayers
+  configure_local_conf
 }
 
 run_bitbake_build() {
@@ -532,97 +592,94 @@ run_bitbake_build() {
 }
 
 print_summary() {
+  local effective_manifest_name="$1"
+  local qt_modules_summary="disabled"
+
+  if [[ -n "${QT6_MODULES}" ]]; then
+    qt_modules_summary="${QT6_MODULES}"
+  fi
+
   cat <<EOF
 
 Setup complete.
 
 Configuration summary:
-  Shared config   : ${CONFIG_FILE}
-  Workspace      : ${WORKDIR}
-  Build directory: ${BUILD_DIR}
-  Manifest URL   : ${MANIFEST_URL}
-  Branch         : ${YOCTO_BRANCH}
-  Manifest file  : ${MANIFEST_NAME}
-  Machine config : ${MACHINE_CONF}
-  Image target   : ${IMAGE_TARGET}
-  Dependencies   : ${DEPENDENCIES_STATUS}
-  Last dep check : ${DEPENDENCIES_LAST_CHECK}
-  Repo tool      : ${REPO_TOOL_STATUS}
+  Config file     : ${CONFIG_FILE}
+  Workspace       : ${WORKDIR}
+  Build directory : ${BUILD_DIR}
+  Manifest URL    : ${MANIFEST_URL}
+  Branch          : ${YOCTO_BRANCH}
+  Manifest file   : ${effective_manifest_name}
+  Machine config  : ${MACHINE_CONF}
+  Image target    : ${IMAGE_TARGET}
+  Qt 6 modules    : ${qt_modules_summary}
 
 Next steps:
   1. cd "${WORKDIR}"
   2. source ./oe-init-build-env "${BUILD_DIR}"
   3. bitbake "${IMAGE_TARGET}"
-
-Expected ROCK 5C outputs will be under:
-  ${WORKDIR}/${BUILD_DIR}/tmp/deploy/images/
 EOF
 }
 
 main() {
+  local effective_manifest_name
+
   load_shared_config
   parse_args "$@"
   validate_requested_modes
+  validate_settings
+
+  effective_manifest_name="$(resolve_manifest_name)"
 
   require_command git
   require_command grep
   require_command ln
   require_command mkdir
+  require_command mktemp
+  require_command mv
+  require_command readlink
   require_command rm
-  require_command date
 
   check_and_install_dependencies
-  write_shared_config
-
-  [[ "${DEPENDENCIES_STATUS}" == "ready" ]] || die \
-    "Required host packages are missing. Re-run without --skip-deps-install or set AUTO_INSTALL_DEPS=\"1\"."
-
   prepare_workspace
 
   if [[ ${LINK_CONF_ONLY} -eq 1 ]]; then
     prepare_build_environment
-    link_machine_conf
-    append_parallelism_settings
-    write_shared_config
-    print_summary
+    refresh_build_configuration
+    print_summary "${effective_manifest_name}"
     return
   fi
 
   if [[ ${SYNC_ONLY} -eq 1 ]]; then
     install_repo_if_missing
     require_command repo
+    repo_init_workspace "${effective_manifest_name}"
     repo_sync_workspace
-    write_shared_config
-    print_summary
+    print_summary "${effective_manifest_name}"
     return
   fi
 
   if [[ ${BUILD_ONLY} -eq 1 ]]; then
     prepare_build_environment
-    link_machine_conf
-    append_parallelism_settings
+    refresh_build_configuration
     run_bitbake_build
-    write_shared_config
-    print_summary
+    print_summary "${effective_manifest_name}"
     return
   fi
 
   install_repo_if_missing
   require_command repo
-  write_shared_config
 
-  repo_init_workspace
+  repo_init_workspace "${effective_manifest_name}"
   repo_sync_workspace
   prepare_build_environment
-  link_machine_conf
-  append_parallelism_settings
+  refresh_build_configuration
 
   if [[ ${RUN_BUILD} -eq 1 ]]; then
     run_bitbake_build
   fi
 
-  write_shared_config
-  print_summary
+  print_summary "${effective_manifest_name}"
 }
 
 main "$@"
